@@ -11,89 +11,61 @@
  * 참고: 이미지 시퀀스는 폴더 단위 자동 병합이 UI 가져오기만큼 정교하지 않습니다.
  *       시퀀스가 깨지면 해당 폴더에서 첫 프레임만 지정해 시퀀스로 다시 가져오세요.
  *
- * 한글 등 비ASCII 이름: macOS에서 File/Folder.name 이 퍼센트 인코딩으로만
- * 나오는 경우가 있어 fsName 기준 basename + 필요 시 decodeURIComponent 로 표시명을 복원합니다.
+ * fsName은 디스크 이름 그대로입니다. 경로를 읽을 수 없을 때만 name을 한 번 디코딩합니다.
  */
 
 (function () {
-  /**
-   * 프로젝트 패널에 쓸 디스크 항목의 표시 이름 (Unicode).
-   * .name 만 쓰면 "0.%20%E1%84%86..." 처럼 깨질 수 있음.
-   */
   function getUnicodeEntryName(entry) {
-    var raw = "";
-    var fs = "";
-    var i;
-    var c;
+    var path, raw;
     try {
-      fs = entry.fsName;
+      path = entry.fsName;
     } catch (e0) {
-      fs = "";
+      path = "";
     }
-    if (fs && fs.length > 0) {
-      var p = fs;
-      while (
-        p.length > 0 &&
-        ((c = p.charAt(p.length - 1)) === "/" || c === "\\")
-      ) {
-        p = p.substring(0, p.length - 1);
-      }
-      var last = -1;
-      for (i = p.length - 1; i >= 0; i--) {
-        c = p.charAt(i);
-        if (c === "/" || c === "\\") {
-          last = i;
-          break;
-        }
-      }
-      raw = last >= 0 ? p.substring(last + 1) : p;
-    }
-    if (!raw || raw.length === 0) {
-      try {
-        raw = entry.name;
-      } catch (e1) {
-        raw = "";
+    if (path) {
+      path = path.replace(/[\/\\]+$/, "");
+      if (path) {
+        var last = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+        return path.substring(last + 1);
       }
     }
-    if (raw.indexOf("%") !== -1) {
-      try {
-        raw = decodeURIComponent(raw);
-      } catch (e2) {
-        // 그대로 사용
-      }
+    try {
+      raw = entry.name || "";
+    } catch (e1) {
+      return "";
     }
-    return raw;
+    try {
+      return decodeURIComponent(raw);
+    } catch (e2) {
+      return raw;
+    }
   }
 
-  function bubbleSortFiles(arr) {
+  function sortedEntries(list) {
+    var entries = [];
     var i, j, tmp;
-    var li, lj;
-    for (i = 0; i < arr.length - 1; i++) {
-      for (j = i + 1; j < arr.length; j++) {
-        li = getUnicodeEntryName(arr[i]);
-        lj = getUnicodeEntryName(arr[j]);
-        if (li > lj) {
-          tmp = arr[i];
-          arr[i] = arr[j];
-          arr[j] = tmp;
+    for (i = 0; i < list.length; i++) {
+      entries.push({ entry: list[i], label: getUnicodeEntryName(list[i]) });
+    }
+    // 같은 이름의 항목도 기존과 같은 순서로 가져오도록 교환 순서를 유지합니다.
+    for (i = 0; i < entries.length - 1; i++) {
+      for (j = i + 1; j < entries.length; j++) {
+        if (entries[i].label > entries[j].label) {
+          tmp = entries[i];
+          entries[i] = entries[j];
+          entries[j] = tmp;
         }
       }
     }
+    return entries;
   }
 
   function shouldSkipName(name) {
-    if (!name || name.length === 0) return true;
-    if (name.charAt(0) === ".") return true;
-    if (name === "Thumbs.db") return true;
-    return false;
-  }
-
-  function isFolderEntry(entry) {
-    return entry instanceof Folder;
+    return !name || name.charAt(0) === "." || name === "Thumbs.db";
   }
 
   function moveImportResultIntoFolder(importResult, destFolder) {
-    if (!importResult || !destFolder) return;
+    if (!destFolder) return;
     var i;
     if (importResult instanceof Array) {
       for (i = 0; i < importResult.length; i++) {
@@ -105,41 +77,42 @@
   }
 
   function importDiskFile(file, destFolder) {
-    if (!file.exists) return false;
     try {
-      var io = new ImportOptions(file);
-      var result = app.project.importFile(io);
+      if (!file.exists) return "파일을 찾을 수 없습니다.";
+      var result = app.project.importFile(new ImportOptions(file));
+      if (!result || (result instanceof Array && !result.length)) {
+        return "가져온 항목이 없습니다.";
+      }
       moveImportResultIntoFolder(result, destFolder);
-      return true;
+      return "";
     } catch (e) {
-      return false;
+      return String((e && e.message) || e) || "파일을 가져올 수 없습니다.";
     }
   }
 
-  function importDiskTree(diskFolder, projectFolder, stats) {
+  function importDiskTree(diskFolder, projectFolder, stats, prefix) {
     var list = diskFolder.getFiles();
     if (!list) return;
 
-    var entries = [];
+    var entries = sortedEntries(list);
     var i;
-    for (i = 0; i < list.length; i++) {
-      entries.push(list[i]);
-    }
-    bubbleSortFiles(entries);
-
     for (i = 0; i < entries.length; i++) {
-      var entry = entries[i];
-      var label = getUnicodeEntryName(entry);
+      var entry = entries[i].entry;
+      var label = entries[i].label;
       if (shouldSkipName(label)) continue;
 
-      if (isFolderEntry(entry)) {
+      if (entry instanceof Folder) {
         var subProj = projectFolder.items.addFolder(label);
-        importDiskTree(entry, subProj, stats);
+        importDiskTree(entry, subProj, stats, prefix + label + "/");
       } else if (entry instanceof File) {
-        if (importDiskFile(entry, projectFolder)) {
-          stats.imported++;
-        } else {
+        var reason = importDiskFile(entry, projectFolder);
+        if (reason) {
           stats.skipped++;
+          if (stats.failures.length < 10) {
+            stats.failures.push(prefix + label + " — " + reason.replace(/[\r\n]+/g, " "));
+          }
+        } else {
+          stats.imported++;
         }
       }
     }
@@ -150,25 +123,21 @@
 
   app.beginUndoGroup("폴더 구조 가져오기");
 
-  var stats = { imported: 0, skipped: 0 };
+  var stats = { imported: 0, skipped: 0, failures: [] };
 
   try {
     var rootLabel = getUnicodeEntryName(rootDisk);
     var rootProj = app.project.items.addFolder(rootLabel);
-    importDiskTree(rootDisk, rootProj, stats);
+    importDiskTree(rootDisk, rootProj, stats, "");
 
-    alert(
-      "가져오기 완료\n\n" +
-        "성공: " +
-        stats.imported +
-        "개 파일\n" +
-        (stats.skipped > 0
-          ? "건너뜀(미지원·오류): " + stats.skipped + "개\n"
-          : "") +
-        "\n프로젝트 폴더: \"" +
-        rootLabel +
-        "\""
-    );
+    var message = "가져오기 완료\n\n성공: " + stats.imported + "개 파일\n";
+    if (stats.skipped) {
+      message += "건너뜀(미지원·오류): " + stats.skipped + "개\n\n" + stats.failures.join("\n");
+      var remaining = stats.skipped - stats.failures.length;
+      if (remaining) message += "\n외 " + remaining + "건";
+      message += "\n\n파일 위치와 형식을 확인한 다음 누락된 파일만 다시 가져오십시오.\n";
+    }
+    alert(message + "\n프로젝트 폴더: \"" + rootLabel + "\"");
   } catch (err) {
     alert("오류: " + err.toString());
   } finally {
